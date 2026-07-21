@@ -1,0 +1,98 @@
+#!/usr/bin/env zsh
+# Copyright (C) 2026 roachcord3 @ github 
+# This file is part of himgdiff.
+#
+# himgdiff is non-violent software: you can use, redistribute,
+# and/or modify it under the terms of the CNPL-NAv8+ as found
+# in the LICENSE file in the source code root directory or
+# at <https://git.pixie.town/thufie/npl-builder>.
+#
+# himgdiff comes with ABSOLUTELY NO WARRANTY, to the extent
+# permitted by applicable law. See the CNPL-NA for details.
+
+set -o nounset
+
+PROG="$(basename "${ZSH_ARGZERO}")"
+eval "$(docopts -h - : "$@" <<DOCOPTS
+$PROG - diff two images in various ways that hydrus doesn't
+
+Usage:
+  $PROG [options] <imgA> <imgB>
+  $PROG -h | --help
+
+Options:
+  --no-identify         Don't run the imagemagick identify
+  --no-compare          Don't run the imagemagick compare test
+  --no-viu              Don't display the images with viu
+  -o --open             Open the files individually in separate viewers
+  -f --flicker-cmp      Run the flicker compare test (not reliable right now)
+  -h --help             Show this message.
+DOCOPTS
+)"
+# TODO: accept input from stdin (as pasted from hydrus)
+# TODO: interactive mode
+# TODO: gimp (what did i mean by this?)
+# TODO: number/% different pixels
+# TODO: viu an imagemagick-generated side-by-side preview image
+
+print_test_name() {
+  printf '\033[35m'
+  boxes -d shell <<<"${1//_/ }"
+  printf '\033[0m'
+}
+
+magick_identify() {
+  if $no_identify ; then
+    return
+  fi
+  # the last 4 lines are stuff about the performance/imagemagick version
+  identify -unique -verbose "${1}" | ghead -n-4
+}
+
+if ! $no_viu ; then
+  viu -n "${imgA}" "${imgB}"
+fi
+
+for f in 'magick_identify' 'exiftool'; do
+  print_test_name "${f}"
+  colordiff --width="${COLUMNS}" --side-by-side <($f "${imgA}") <($f "${imgB}")
+done
+
+if ! $no_compare ; then
+  print_test_name 'magick compare'
+  diff_dir="$(mktemp -d)"
+  diff_png="$(mktemp -d)/diff-${${imgA##*/}%.*}-${${imgB##*/}%.*}.png"
+
+  # get compare metrics from stderr without interrupting script output 
+  local metrics
+  exec 5>&1
+  exec 6>&2
+  # TODO: number of different pixels is only shown when not doing -verbose.
+  # But % is, so you can approximate by multiplying the dimensions and that %
+  metrics="$({ compare -verbose -metric AE "${imgA}" "${imgB}" "${diff_png}" 2>&1 1>&5 ;} | tee >(cat - >&6))"
+  exec 5>&-
+  exec 6>&-
+
+  # only open the file if there's anything to compare
+  if ggrep -Pq '^\s+all: 0$' <<<"${metrics}" ; then
+    rm "${diff_png}"
+  else
+    open "${diff_png}"
+  fi
+fi
+
+if $open ; then 
+  print_test_name 'open files in viewer'
+  open -a qView "${imgA}"
+  open -a qView "${imgB}"
+fi
+
+if $flicker_cmp; then
+  print_test_name 'flicker compare'
+  adiff_dir="$(mktemp -d)"
+  # TODO: figure out how to get labels on this without there being recompression/artefacting
+  # for the time being, repeating imgA makes it possible to tell them apart by duration
+  # this is also useless if comparing formats or ICC profiles or whatever. i live in hell
+  magick -delay 100 "${imgA}" "${imgA}" "${imgB}" APNG:"${adiff_dir}/adiff.apng"
+  open -a qView.app "${adiff_dir}/adiff.apng"
+fi
